@@ -530,6 +530,11 @@ router.put("/:id", verifyAdmin, async (req, res) => {
       recipe,
       image,
       soldOut,
+      cost,
+      structuredIngredients,
+      prepSteps,
+      garnishSuggestions,
+      baseVolumeLiters,
     } = req.body;
 
     const result = await db.query(
@@ -552,8 +557,13 @@ router.put("/:id", verifyAdmin, async (req, res) => {
         items = COALESCE($14, items),
         recipe = COALESCE($15, recipe),
         image = COALESCE($16, image),
-        sold_out = COALESCE($17, sold_out)
-       WHERE id = $18
+        sold_out = COALESCE($17, sold_out),
+        cost = COALESCE($18, cost),
+        structured_ingredients = COALESCE($19, structured_ingredients),
+        prep_steps = COALESCE($20, prep_steps),
+        garnish_suggestions = COALESCE($21, garnish_suggestions),
+        base_volume_liters = COALESCE($22, base_volume_liters)
+       WHERE id = $23
        RETURNING *`,
       [
         name,
@@ -573,6 +583,11 @@ router.put("/:id", verifyAdmin, async (req, res) => {
         recipe,
         image,
         soldOut !== undefined ? Boolean(soldOut) : null,
+        cost !== undefined ? Number(cost) : null,
+        structuredIngredients ? JSON.stringify(structuredIngredients) : null,
+        prepSteps ? JSON.stringify(prepSteps) : null,
+        garnishSuggestions ? JSON.stringify(garnishSuggestions) : null,
+        baseVolumeLiters !== undefined ? Number(baseVolumeLiters) : null,
         id,
       ]
     );
