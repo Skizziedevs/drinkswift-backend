@@ -81,6 +81,11 @@ async function run() {
     await client.query("ALTER TABLE public.products ALTER COLUMN id SET DEFAULT nextval('public.products_id_seq');");
     await client.query("SELECT setval('public.products_id_seq', COALESCE((SELECT MAX(id) FROM public.products), 0) + 1, false);");
 
+    // 1b. Ensure orders table has customer Phone + PIN lookup columns on Neon
+    await client.query("ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS phone_normalized VARCHAR(25);").catch(() => {});
+    await client.query("ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_pin_hash VARCHAR(255);").catch(() => {});
+    await client.query("CREATE INDEX IF NOT EXISTS idx_orders_phone_normalized ON public.orders (phone_normalized);").catch(() => {});
+
     // 2. Ensure bundles table & columns exist on Neon
     await client.query(`
       CREATE TABLE IF NOT EXISTS public.bundles (
