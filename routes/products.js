@@ -24,6 +24,12 @@ const initProductsTable = async () => {
     await db.query("ALTER TABLE public.products ADD COLUMN IF NOT EXISTS subcategory VARCHAR(100);").catch(() => {});
     await db.query("ALTER TABLE public.products ADD COLUMN IF NOT EXISTS allow_single BOOLEAN DEFAULT true;").catch(() => {});
     await db.query("ALTER TABLE public.products ADD COLUMN IF NOT EXISTS emoji VARCHAR(50);").catch(() => {});
+    await db.query("ALTER TABLE public.products ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb;").catch(() => {});
+    // Ensure products.id always has an active auto-increment sequence synced past MAX(id)
+    await db.query("CREATE SEQUENCE IF NOT EXISTS public.products_id_seq;").catch(() => {});
+    await db.query("ALTER TABLE public.products ALTER COLUMN id SET DEFAULT nextval('public.products_id_seq');").catch(() => {});
+    await db.query("ALTER SEQUENCE public.products_id_seq OWNED BY public.products.id;").catch(() => {});
+    await db.query("SELECT setval('public.products_id_seq', COALESCE((SELECT MAX(id) FROM public.products), 0) + 1, false);").catch(() => {});
     await db.query(`
       UPDATE public.products 
       SET allow_single = false 
@@ -65,17 +71,20 @@ router.post("/", verifyAdmin, async (req, res) => {
     image = null,
     allow_single = true,
     emoji = null,
+    tags = [],
   } = req.body;
 
   if (!name || !category || unitprice === undefined) {
     return res.status(400).json({ error: "Missing required fields" });
   }
 
+  const normalizedTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
+
   try {
     const result = await db.query(
       `INSERT INTO public.products 
-       (name, category, subcategory, size, packsize, unitprice, packprice, soldOut, image, allow_single, emoji) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       (name, category, subcategory, size, packsize, unitprice, packprice, soldOut, image, allow_single, emoji, tags) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING *`,
       [
         name,
@@ -89,6 +98,7 @@ router.post("/", verifyAdmin, async (req, res) => {
         image,
         allow_single !== undefined ? allow_single : true,
         emoji || null,
+        JSON.stringify(normalizedTags),
       ]
     );
     res.status(201).json(result.rows[0]);
@@ -179,11 +189,14 @@ router.put("/:id", verifyAdmin, async (req, res) => {
     image,
     allow_single,
     emoji,
+    tags,
   } = req.body;
 
   if (!id || isNaN(id)) {
     return res.status(400).json({ error: "Invalid product ID" });
   }
+
+  const normalizedTags = Array.isArray(tags) ? JSON.stringify(tags.filter(Boolean)) : null;
 
   try {
     const result = await db.query(
@@ -191,8 +204,9 @@ router.put("/:id", verifyAdmin, async (req, res) => {
        SET name=$1, category=$2, subcategory=$3, size=$4, packsize=$5, unitprice=$6, 
            packprice=$7, soldOut=$8, image=$9, 
            allow_single=COALESCE($10, allow_single),
-           emoji=COALESCE($11, emoji)
-       WHERE id=$12
+           emoji=COALESCE($11, emoji),
+           tags=COALESCE($12::jsonb, tags, '[]'::jsonb)
+       WHERE id=$13
        RETURNING *`,
       [
         name,
@@ -206,6 +220,7 @@ router.put("/:id", verifyAdmin, async (req, res) => {
         image,
         allow_single !== undefined ? allow_single : null,
         emoji !== undefined ? (emoji || null) : null,
+        normalizedTags,
         id
       ]
     );
@@ -265,10 +280,11 @@ router.post("/batch", verifyAdmin, async (req, res) => {
     const inserted = [];
     for (const p of products) {
       if (!p.name || !p.category || p.unitprice === undefined) continue;
+      const normalizedTags = Array.isArray(p.tags) ? p.tags.filter(Boolean) : [];
       const result = await client.query(
         `INSERT INTO public.products 
-         (name, category, subcategory, size, packsize, unitprice, packprice, soldOut, image, allow_single, emoji) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         (name, category, subcategory, size, packsize, unitprice, packprice, soldOut, image, allow_single, emoji, tags) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *`,
         [
           p.name,
@@ -282,6 +298,7 @@ router.post("/batch", verifyAdmin, async (req, res) => {
           p.image || null,
           p.allow_single !== undefined ? p.allow_single : true,
           p.emoji || null,
+          JSON.stringify(normalizedTags),
         ]
       );
       inserted.push(result.rows[0]);

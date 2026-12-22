@@ -325,59 +325,47 @@ const initBundlesTable = async () => {
       );
     `);
 
-    // Clean up deprecated mock IDs
-    await db.query("DELETE FROM public.bundles WHERE id IN ('bundle-tequila-sunrise', 'bundle-whiskey-sour')");
+    // Ensure new columns exist on existing databases
+    await db.query("ALTER TABLE public.bundles ADD COLUMN IF NOT EXISTS cost NUMERIC DEFAULT 0;").catch(() => {});
+    await db.query("ALTER TABLE public.bundles ADD COLUMN IF NOT EXISTS structured_ingredients JSONB DEFAULT '[]'::jsonb;").catch(() => {});
+    await db.query("ALTER TABLE public.bundles ADD COLUMN IF NOT EXISTS prep_steps JSONB DEFAULT '[]'::jsonb;").catch(() => {});
+    await db.query("ALTER TABLE public.bundles ADD COLUMN IF NOT EXISTS garnish_suggestions JSONB DEFAULT '[]'::jsonb;").catch(() => {});
+    await db.query("ALTER TABLE public.bundles ADD COLUMN IF NOT EXISTS base_volume_liters NUMERIC DEFAULT 5;").catch(() => {});
 
-    // Upsert initial bundles to guarantee database freshness
-    for (const b of INITIAL_BUNDLES_SEED) {
-      await db.query(
-        `INSERT INTO public.bundles 
-         (id, name, type, is_alcoholic, category, badge, emoji, price, packprice, unitprice, packsize, size, servings, servings_count, cost_per_serving, savings_highlight, description, items, recipe, image, sold_out)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-         ON CONFLICT (id) DO UPDATE SET
-           name = EXCLUDED.name,
-           type = EXCLUDED.type,
-           is_alcoholic = EXCLUDED.is_alcoholic,
-           category = EXCLUDED.category,
-           badge = EXCLUDED.badge,
-           emoji = EXCLUDED.emoji,
-           price = EXCLUDED.price,
-           packprice = EXCLUDED.packprice,
-           unitprice = EXCLUDED.unitprice,
-           packsize = EXCLUDED.packsize,
-           size = EXCLUDED.size,
-           servings = EXCLUDED.servings,
-           servings_count = EXCLUDED.servings_count,
-           cost_per_serving = EXCLUDED.cost_per_serving,
-           savings_highlight = EXCLUDED.savings_highlight,
-           description = EXCLUDED.description,
-           items = EXCLUDED.items,
-           recipe = EXCLUDED.recipe,
-           image = EXCLUDED.image`,
-        [
-          b.id,
-          b.name,
-          b.type,
-          b.is_alcoholic,
-          b.category,
-          b.badge,
-          b.emoji,
-          b.price,
-          b.packprice,
-          b.unitprice,
-          b.packsize,
-          b.size,
-          b.servings,
-          b.servings_count,
-          b.cost_per_serving,
-          b.savings_highlight,
-          b.description,
-          JSON.stringify(b.items),
-          b.recipe,
-          b.image,
-          false,
-        ]
-      );
+    // Seed initial bundles ONLY if table is completely empty — never overwrite admin edits!
+    const countRes = await db.query("SELECT COUNT(*)::int AS cnt FROM public.bundles");
+    if (countRes.rows[0].cnt === 0) {
+      for (const b of INITIAL_BUNDLES_SEED) {
+        await db.query(
+          `INSERT INTO public.bundles 
+           (id, name, type, is_alcoholic, category, badge, emoji, price, packprice, unitprice, packsize, size, servings, servings_count, cost_per_serving, savings_highlight, description, items, recipe, image, sold_out)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            b.id,
+            b.name,
+            b.type,
+            b.is_alcoholic,
+            b.category,
+            b.badge,
+            b.emoji,
+            b.price,
+            b.packprice,
+            b.unitprice,
+            b.packsize,
+            b.size,
+            b.servings,
+            b.servings_count,
+            b.cost_per_serving,
+            b.savings_highlight,
+            b.description,
+            JSON.stringify(b.items),
+            b.recipe,
+            b.image,
+            false,
+          ]
+        );
+      }
     }
   } catch (err) {
     console.error("Bundles table init error:", err);
@@ -458,6 +446,11 @@ router.post("/", verifyAdmin, async (req, res) => {
       recipe = null,
       image = null,
       soldOut = false,
+      cost = 0,
+      structuredIngredients = [],
+      prepSteps = [],
+      garnishSuggestions = [],
+      baseVolumeLiters = 5,
     } = req.body;
 
     if (!name || price === undefined) {
@@ -473,8 +466,8 @@ router.post("/", verifyAdmin, async (req, res) => {
 
     const result = await db.query(
       `INSERT INTO public.bundles
-       (id, name, type, is_alcoholic, category, badge, emoji, price, packprice, unitprice, packsize, size, servings, servings_count, cost_per_serving, savings_highlight, description, items, recipe, image, sold_out)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+       (id, name, type, is_alcoholic, category, badge, emoji, price, packprice, unitprice, packsize, size, servings, servings_count, cost_per_serving, savings_highlight, description, items, recipe, image, sold_out, cost, structured_ingredients, prep_steps, garnish_suggestions, base_volume_liters)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
        RETURNING *`,
       [
         id,
@@ -490,7 +483,7 @@ router.post("/", verifyAdmin, async (req, res) => {
         1,
         size,
         servings,
-        servingsCount,
+        servingsCount !== undefined && servingsCount !== "" ? Number(servingsCount) : null,
         costPerServing,
         savingsHighlight,
         description,
@@ -498,6 +491,11 @@ router.post("/", verifyAdmin, async (req, res) => {
         recipe,
         image,
         Boolean(soldOut),
+        Number(cost) || 0,
+        JSON.stringify(Array.isArray(structuredIngredients) ? structuredIngredients : []),
+        JSON.stringify(Array.isArray(prepSteps) ? prepSteps : []),
+        JSON.stringify(Array.isArray(garnishSuggestions) ? garnishSuggestions : []),
+        Number(baseVolumeLiters) || 5,
       ]
     );
 
@@ -537,25 +535,27 @@ router.put("/:id", verifyAdmin, async (req, res) => {
       baseVolumeLiters,
     } = req.body;
 
+    const hasField = (key) => Object.prototype.hasOwnProperty.call(req.body, key);
+
     const result = await db.query(
       `UPDATE public.bundles SET
         name = COALESCE($1, name),
         type = COALESCE($2, type),
         is_alcoholic = COALESCE($3, is_alcoholic),
         category = COALESCE($4, category),
-        badge = $5,
+        badge = CASE WHEN $24::boolean THEN $5 ELSE badge END,
         emoji = COALESCE($6, emoji),
         price = COALESCE($7, price),
         packprice = COALESCE($7, packprice),
         unitprice = COALESCE($7, unitprice),
         size = COALESCE($8, size),
         servings = COALESCE($9, servings),
-        servings_count = $10,
-        cost_per_serving = $11,
-        savings_highlight = $12,
-        description = COALESCE($13, description),
+        servings_count = CASE WHEN $25::boolean THEN $10 ELSE servings_count END,
+        cost_per_serving = CASE WHEN $26::boolean THEN $11 ELSE cost_per_serving END,
+        savings_highlight = CASE WHEN $27::boolean THEN $12 ELSE savings_highlight END,
+        description = CASE WHEN $28::boolean THEN $13 ELSE description END,
         items = COALESCE($14, items),
-        recipe = COALESCE($15, recipe),
+        recipe = CASE WHEN $29::boolean THEN $15 ELSE recipe END,
         image = COALESCE($16, image),
         sold_out = COALESCE($17, sold_out),
         cost = COALESCE($18, cost),
@@ -566,29 +566,35 @@ router.put("/:id", verifyAdmin, async (req, res) => {
        WHERE id = $23
        RETURNING *`,
       [
-        name,
-        type,
+        name !== undefined ? name : null,
+        type !== undefined ? type : null,
         isAlcoholic !== undefined ? Boolean(isAlcoholic) : null,
-        category,
-        badge,
-        emoji,
+        category !== undefined ? category : null,
+        badge !== undefined ? badge : null,
+        emoji !== undefined ? emoji : null,
         price !== undefined ? Number(price) : null,
-        size,
-        servings,
-        servingsCount,
-        costPerServing,
-        savingsHighlight,
-        description,
-        items ? JSON.stringify(Array.isArray(items) ? items : [items]) : null,
-        recipe,
-        image,
+        size !== undefined ? size : null,
+        servings !== undefined ? servings : null,
+        servingsCount !== undefined && servingsCount !== null && servingsCount !== "" ? Number(servingsCount) : null,
+        costPerServing !== undefined ? costPerServing : null,
+        savingsHighlight !== undefined ? savingsHighlight : null,
+        description !== undefined ? description : null,
+        items !== undefined ? JSON.stringify(Array.isArray(items) ? items : [items]) : null,
+        recipe !== undefined ? recipe : null,
+        image !== undefined ? image : null,
         soldOut !== undefined ? Boolean(soldOut) : null,
-        cost !== undefined ? Number(cost) : null,
-        structuredIngredients ? JSON.stringify(structuredIngredients) : null,
-        prepSteps ? JSON.stringify(prepSteps) : null,
-        garnishSuggestions ? JSON.stringify(garnishSuggestions) : null,
-        baseVolumeLiters !== undefined ? Number(baseVolumeLiters) : null,
+        cost !== undefined && cost !== null && cost !== "" ? Number(cost) : null,
+        structuredIngredients !== undefined ? JSON.stringify(structuredIngredients) : null,
+        prepSteps !== undefined ? JSON.stringify(prepSteps) : null,
+        garnishSuggestions !== undefined ? JSON.stringify(garnishSuggestions) : null,
+        baseVolumeLiters !== undefined && baseVolumeLiters !== null && baseVolumeLiters !== "" ? Number(baseVolumeLiters) : null,
         id,
+        hasField("badge"),
+        hasField("servingsCount"),
+        hasField("costPerServing"),
+        hasField("savingsHighlight"),
+        hasField("description"),
+        hasField("recipe"),
       ]
     );
 

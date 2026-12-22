@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db");
 const verifyAdmin = require("../middleware/auth");
+const { notifyNewOrder } = require("../utils/orderNotifier");
 
 // Auto-initialize orders table if not present
 const initOrdersTable = async () => {
@@ -105,11 +106,42 @@ router.post("/", async (req, res) => {
       ]
     );
 
-    res.status(201).json(result.rows[0]);
+    const createdOrder = result.rows[0];
+    // Fire instant order alerts asynchronously without blocking checkout response
+    notifyNewOrder(createdOrder);
+
+    res.status(201).json(createdOrder);
   } catch (err) {
     console.error("Order creation failed:", err);
     res.status(500).json({ error: "Failed to log order to database", details: err.message });
   }
+});
+
+// Send a test instant alert (PROTECTED: Admin only)
+router.post("/test-alert", verifyAdmin, async (req, res) => {
+  const sampleOrder = {
+    order_ref: "CR-TEST99",
+    customer_name: "Ojuwoye Test Buyer",
+    phone: "08080836470",
+    delivery_method: "delivery",
+    address: "14 Allen Avenue, Ikeja",
+    landmark: "Opposite First Bank",
+    payment_method: "cash_on_delivery",
+    total: 39800,
+    items: [
+      { name: "Electric Blue Lagoon Caribbean Punch Pack (5L Batch)", quantity: 1, size: "5 Litres" },
+    ],
+  };
+
+  await notifyNewOrder(sampleOrder);
+  res.json({
+    ok: true,
+    channelsConfigured: {
+      telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID),
+      ntfy: Boolean(process.env.NTFY_TOPIC_URL),
+      webhook: Boolean(process.env.ORDER_ALERT_WEBHOOK_URL),
+    },
+  });
 });
 
 // Get all orders (PROTECTED: Admin only)
